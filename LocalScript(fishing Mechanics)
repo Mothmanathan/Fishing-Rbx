@@ -1,38 +1,116 @@
--- Services
+The code skeleton was prompted with deepseek to save time while I learn the roblox engine, then fine tuned to better fit out game, I have spent enough time with it to fully understand it (mostly anyway)
+
+
+-- Advanced Fishing Rod System with Auto-Aim and Unique Fish Colors
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 
+-- Local player reference
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+
+local function playSound(soundId, parent, volume, pitch)
+	-- Create a new sound instance
+	local sound = Instance.new("Sound")
+	sound.SoundId = "rbxassetid://" .. tostring(soundId)
+	sound.Volume = volume or 1
+	sound.Pitch = pitch or 1
+	sound.Parent = parent or workspace
+
+	-- Play the sound and clean up afterward
+	sound:Play()
+	sound.Ended:Connect(function()
+		sound:Destroy()
+	end)
+
+	return sound
+end
+
+-- Animation setup
+local ANIMATION_ID = "rbxassetid://81676791868093"
+local animationTrack
+
+-- Load the animation
+local function loadAnimation()
+	local anim = Instance.new("Animation")
+	anim.AnimationId = ANIMATION_ID
+	animationTrack = humanoid:LoadAnimation(anim)
+	animationTrack.Priority = Enum.AnimationPriority.Action
+end
+
+-- Connect to character added event
+player.CharacterAdded:Connect(function(newCharacter)
+	character = newCharacter
+	humanoid = newCharacter:WaitForChild("Humanoid")
+	loadAnimation()
+end)
+
+-- Initial load
+loadAnimation()
+
+-- Function to play the fishing reel animation with health check
+local function playReelAnimation()
+	if animationTrack and humanoid and humanoid.Health > 0 then
+		animationTrack:Stop()
+		animationTrack:Play()
+	end
+end
+
 -- Configuration
 local CONFIG = {
 	CastDistance = 50,
-	MinFishingTime = 3,
 	MaxFishingTime = 10,
+	MinFishingTime = 3,
 	AutoAimStrength = 0.3,
+	WaterCheckDelay = 0.3,
 	BobberSize = Vector3.new(0.5, 0.5, 0.5),
 	LineWidth = 0.05,
-	SkillCheckTries = 3, -- Player gets 3 attempts
-	BaseDifficulty = 0.5, -- Base success chance (0-1)
-	DebugMode = true
+	DebugMode = true,
+	SkillCheckTries = 3,
+	SkillCheckDuration = 1.5,
+	MaxSkillCheckTime = 5
 }
 
--- Fish types (rarity affects difficulty)
+-- Fish types with unique colors and difficulty
 local FISH_TYPES = {
-	{Name = "Goldfish", Rarity = 0.6, DifficultyMultiplier = 1.0},
-	{Name = "Bass", Rarity = 0.3, DifficultyMultiplier = 1.5},
-	{Name = "Shark", Rarity = 0.1, DifficultyMultiplier = 2.0}
+	{
+		Name = "Goldfish", 
+		Rarity = 0.6, 
+		DifficultyMultiplier = 1.0,
+		Color = Color3.fromRGB(255, 215, 0), -- Gold
+		BarColor = Color3.fromRGB(255, 255, 0), -- Yellow
+		Icon = "rbxassetid://YOUR_GOLDFISH_ICON"
+	},
+	{
+		Name = "Bass", 
+		Rarity = 0.3, 
+		DifficultyMultiplier = 1.5,
+		Color = Color3.fromRGB(150, 75, 0), -- Brown
+		BarColor = Color3.fromRGB(0, 200, 0), -- Green
+		Icon = "rbxassetid://79017313479181"
+	},
+	{
+		Name = "Shark", 
+		Rarity = 0.4, 
+		DifficultyMultiplier = 17.0,
+		Color = Color3.fromRGB(169, 169, 169), -- Gray
+		BarColor = Color3.fromRGB(255, 0, 0), -- Red
+		Icon = "rbxassetid://116425056988179"
+	}
 }
 
 -- System setup
 local tool = script.Parent
-local player = Players.LocalPlayer
 local components = {
 	FishingUI = nil,
 	Bobber = nil,
 	FishingLine = nil,
 	CastTween = nil,
-	InputConnection = nil
+	InputConnection = nil,
+	MarkerTween = nil
 }
 
 -- State management
@@ -44,10 +122,48 @@ local state = {
 	SkillCheckActive = false
 }
 
+--- **Cleanup Function** ---
+local function cleanupFishing()
+	CONFIG.SkillCheckDuration = 1.5
+	CONFIG.MaxSkillCheckTime = 5
+	state.IsFishing = false
+	state.IsCasting = false
+	state.SkillCheckActive = false
+
+	if components.CastTween then
+		components.CastTween:Cancel()
+		components.CastTween = nil
+	end
+
+	if components.MarkerTween then
+		components.MarkerTween:Cancel()
+		components.MarkerTween = nil
+	end
+
+	if components.Bobber then 
+		components.Bobber:Destroy() 
+		components.Bobber = nil
+	end
+
+	if components.FishingLine then 
+		components.FishingLine:Destroy() 
+		components.FishingLine = nil
+	end
+
+	if components.FishingUI then 
+		components.FishingUI.Frame.Visible = false 
+		if components.FishingUI.FishIcon then
+			components.FishingUI.FishIcon.Visible = false
+		end
+	end
+end
+
 --- **Fishing Line & Bobber Setup** ---
 local function createFishingLine()
+	cleanupFishing() -- Clean up any existing fishing components
+
 	local handle = tool:FindFirstChild("Handle")
-	if not handle then return end
+	if not handle then return false end
 
 	-- Create line attachments
 	local startAttachment = Instance.new("Attachment")
@@ -74,9 +190,23 @@ local function createFishingLine()
 	components.FishingLine.Attachment0 = startAttachment
 	components.FishingLine.Attachment1 = endAttachment
 	components.FishingLine.Parent = handle
+
+	return true
 end
 
---- **Skill Check UI** ---
+local function giveFish(FishName)
+	local ourFish = FishName.upper(FishName)
+	print(ourFish)
+	local fishFolder = game.Workspace.Fish
+	local item = fishFolder:FindFirstChild(ourFish)
+	if not item then
+        warn("Fish not found: "..ourFish)
+        return  -- Exit if fish doesn't exist
+    end
+	local clonedItem = item:Clone()
+	clonedItem.Parent = player.Backpack
+end
+--- **Skill Check UI with Fish Colors** ---
 local function createSkillCheckUI()
 	if components.FishingUI then return end
 
@@ -108,26 +238,38 @@ local function createSkillCheckUI()
 	local successZone = Instance.new("Frame")
 	successZone.Name = "SuccessZone"
 	successZone.Size = UDim2.new(0.2, 0, 1, 0)
-	successZone.BackgroundColor3 = Color3.new(0, 1, 0)
+	successZone.BackgroundColor3 = Color3.new(0, 1, 0) -- Default green
 	successZone.BorderSizePixel = 0
+	successZone.BackgroundTransparency = 0.5
 
 	local marker = Instance.new("Frame")
 	marker.Name = "Marker"
 	marker.Size = UDim2.new(0.02, 0, 1, 0)
 	marker.BackgroundColor3 = Color3.new(1, 1, 1)
 	marker.BorderSizePixel = 0
+	marker.Position = UDim2.new(0, 0, 0, 0)
+
+	-- Fish icon display
+	local fishIcon = Instance.new("ImageLabel")
+	fishIcon.Name = "FishIcon"
+	fishIcon.Size = UDim2.new(0.8, 0, 0.8, 0)
+	fishIcon.Position = UDim2.new(0.1, 0, 0.1, 0)
+	fishIcon.BackgroundTransparency = 1
+	fishIcon.Visible = false
 
 	successZone.Parent = progressBar
 	marker.Parent = progressBar
 	prompt.Parent = frame
 	progressBar.Parent = frame
+	fishIcon.Parent = frame
 	frame.Parent = gui
 
 	components.FishingUI = {
 		Frame = frame,
 		ProgressBar = progressBar,
 		SuccessZone = successZone,
-		Marker = marker
+		Marker = marker,
+		FishIcon = fishIcon
 	}
 end
 
@@ -168,16 +310,24 @@ local function calculateCastDirection()
 	return castDir
 end
 
---- **Skill Check Logic** ---
-local function runSkillCheck(difficultyMultiplier)
-	if not components.FishingUI then return false end
+--- **Skill Check Logic with Fish Colors** ---
+local function runSkillCheck(fishData)
+	if not components.FishingUI or not fishData then return false end
 
 	local ui = components.FishingUI
 	ui.Frame.Visible = true
 	state.SkillCheckActive = true
 
+	-- Set fish-specific visuals
+	ui.SuccessZone.BackgroundColor3 = fishData.BarColor
+	ui.FishIcon.Image = fishData.Icon
+	ui.FishIcon.Visible = true
+
+	-- Reset marker position
+	ui.Marker.Position = UDim2.new(0, 0, 0, 0)
+
 	-- Adjust difficulty (rarer fish = smaller success zone)
-	local successZoneSize = math.clamp(0.2 / difficultyMultiplier, 0.05, 0.3)
+	local successZoneSize = math.clamp(0.2 / fishData.DifficultyMultiplier, 0.05, 0.3)
 	ui.SuccessZone.Size = UDim2.new(successZoneSize, 0, 1, 0)
 
 	-- Randomize success zone position
@@ -185,45 +335,55 @@ local function runSkillCheck(difficultyMultiplier)
 	ui.SuccessZone.Position = UDim2.new(randomOffset, 0, 0, 0)
 
 	-- Animate moving marker
-	local markerTween = TweenService:Create(
+	components.MarkerTween = TweenService:Create(
 		ui.Marker,
-		TweenInfo.new(1.5, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
+		TweenInfo.new(CONFIG.SkillCheckDuration , Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1),
 		{Position = UDim2.new(1, 0, 0, 0)}
 	)
-	markerTween:Play()
+	components.MarkerTween:Play()
 
 	-- Wait for player input
 	local success = false
-	local inputConnection = UserInputService.InputBegan:Connect(function(input)
+	local inputConnection
+	inputConnection = UserInputService.InputBegan:Connect(function(input)
 		if input.KeyCode == Enum.KeyCode.E and state.SkillCheckActive then
 			local markerPos = ui.Marker.Position.X.Scale
 			local zoneStart = ui.SuccessZone.Position.X.Scale
 			local zoneEnd = zoneStart + ui.SuccessZone.Size.X.Scale
 
-			if markerPos >= zoneStart and markerPos <= zoneEnd then
-				success = true
-			end
+			success = markerPos >= zoneStart and markerPos <= zoneEnd
 			state.SkillCheckActive = false
 		end
 	end)
 
 	-- Timeout if player doesn't react
 	local startTime = os.clock()
-	while state.SkillCheckActive and (os.clock() - startTime) < 5 do
-		task.wait()
+	while state.SkillCheckActive and (os.clock() - startTime) < CONFIG.MaxSkillCheckTime do
+		RunService.Heartbeat:Wait()
 	end
 
 	-- Clean up
-	markerTween:Cancel()
+	if components.MarkerTween then
+		components.MarkerTween:Cancel()
+		components.MarkerTween = nil
+	end
 	inputConnection:Disconnect()
 	ui.Frame.Visible = false
+	ui.FishIcon.Visible = false
+	state.SkillCheckActive = false
 
 	return success
 end
 
 --- **Fishing Logic** ---
-local function attemptCatch(fish)
+local function attemptCatch(fishData)
 	state.RemainingTries = CONFIG.SkillCheckTries
+	print("rarity".. fishData.Rarity)
+	CONFIG.SkillCheckDuration= 5 * (fishData.Rarity / 2)
+	if(CONFIG.SkillCheckDuration <=0) then
+		CONFIG.SkillCheckDuration = 1
+	end
+	CONFIG.MaxSkillCheckTime = CONFIG.SkillCheckDuration*3.2
 	local caught = false
 
 	while state.RemainingTries > 0 and not caught do
@@ -231,7 +391,7 @@ local function attemptCatch(fish)
 
 		-- Visual feedback (bobber splash)
 		if components.Bobber then
-			components.Bobber.Color = Color3.new(1, 0, 0)
+			components.Bobber.Color = fishData.Color -- Use fish color for splash
 			task.delay(0.5, function()
 				if components.Bobber then
 					components.Bobber.Color = Color3.new(1, 1, 1)
@@ -239,11 +399,12 @@ local function attemptCatch(fish)
 			end)
 		end
 
-		-- Run skill check
-		caught = runSkillCheck(fish.DifficultyMultiplier)
+		-- Run skill check with slight delay between attempts
+		task.wait(0.5)
+		caught = runSkillCheck(fishData)
 
 		if caught then
-			print("✅ Success! Caught a " .. fish.Name)
+			print("✅ Success! Caught a " .. fishData.Name)
 			return true
 		else
 			print("❌ Failed! " .. state.RemainingTries .. " tries left")
@@ -257,16 +418,29 @@ end
 local function castFishingRod()
 	if state.IsFishing or state.IsCasting then return end
 	state.IsCasting = true
-
-	createFishingLine()
+	
+	playReelAnimation()
+	task.wait(1)
+	playSound(79484449342569, components.Bobber, 1, .99)
+	playSound(79484449342569, components.Bobber, 1, .99)
+	if not createFishingLine() then
+		cleanupFishing()
+		return
+	end
 	createSkillCheckUI()
 
 	local rootPart = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	if not rootPart then return end
+	if not rootPart then
+		cleanupFishing()
+		return
+	end
 
 	-- Calculate cast direction with auto-aim
 	local castDir = calculateCastDirection()
-	if not castDir then return end
+	if not castDir then
+		cleanupFishing()
+		return
+	end
 
 	-- Calculate target position
 	local startPos = rootPart.Position
@@ -284,10 +458,10 @@ local function castFishingRod()
 	components.CastTween.Completed:Wait()
 
 	-- Check if landed in water
-	task.wait(0.3)
+	task.wait(CONFIG.WaterCheckDelay)
 	if not isInWater(components.Bobber.Position) then
-		components.Bobber:Destroy()
-		state.IsCasting = false
+		print("Bobber didn't land in water!")
+		cleanupFishing()
 		return
 	end
 
@@ -297,9 +471,16 @@ local function castFishingRod()
 
 	-- Wait for bite
 	local biteTime = math.random(CONFIG.MinFishingTime, CONFIG.MaxFishingTime)
-	task.wait(biteTime)
+	local biteStart = os.clock()
 
-	if not state.IsFishing then return end
+	while os.clock() - biteStart < biteTime and state.IsFishing do
+		RunService.Heartbeat:Wait()
+	end
+
+	if not state.IsFishing then 
+		cleanupFishing()
+		return 
+	end
 
 	-- Determine fish type
 	local rarityRoll = math.random()
@@ -316,7 +497,14 @@ local function castFishingRod()
 
 	-- Attempt to catch
 	if caughtFish then
-		attemptCatch(caughtFish)
+		local success = attemptCatch(caughtFish)
+		print("Fish Caught")
+		if success then
+			-- Add fish to player inventory here
+		--	print("Fish Name is " + tostring(caughtFish.Name) )
+			giveFish(caughtFish.Name)
+			print("Added "..caughtFish.Name.." to inventory!")
+		end
 	end
 
 	-- Reel in
@@ -330,10 +518,7 @@ local function castFishingRod()
 		components.CastTween.Completed:Wait()
 	end
 
-	-- Clean up
-	state.IsFishing = false
-	if components.Bobber then components.Bobber:Destroy() end
-	if components.FishingLine then components.FishingLine:Destroy() end
+	cleanupFishing()
 end
 
 --- **Input Handling** ---
@@ -346,10 +531,9 @@ tool.Equipped:Connect(function()
 end)
 
 tool.Unequipped:Connect(function()
-	if components.InputConnection then components.InputConnection:Disconnect() end
-	state.IsFishing = false
-	state.IsCasting = false
-	if components.FishingUI then components.FishingUI.Frame.Visible = false end
-	if components.Bobber then components.Bobber:Destroy() end
-	if components.FishingLine then components.FishingLine:Destroy() end
+	if components.InputConnection then 
+		components.InputConnection:Disconnect() 
+		components.InputConnection = nil
+	end
+	cleanupFishing()
 end)
